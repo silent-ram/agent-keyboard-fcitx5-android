@@ -79,6 +79,7 @@ import com.agentkeyboard.ime.FcitxAgentPanelController
 import com.agentkeyboard.ime.EditorSessionTracker
 import com.agentkeyboard.ime.EditorTargetIdentity
 import com.agentkeyboard.ime.ImeContextProvider
+import com.agentkeyboard.ime.ImeTextInputRouter
 import com.agentkeyboard.ime.Mode as AgentInputMode
 import splitties.bitflags.hasFlag
 import splitties.dimensions.dp
@@ -141,6 +142,10 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
 
     internal val currentAgentEditorGeneration: Long
         get() = agentEditorSessionTracker.generation
+
+    /** 面板键入路线是否还在面板输入框( false = 已改道宿主输入框,按键走宿主常规管线) */
+    internal fun agentPanelTypingInPanel(): Boolean =
+        agentPanelControllerOrNull?.inputRouter?.target == ImeTextInputRouter.Target.ASSISTANT
 
     internal fun isAgentPanelBlocked(): Boolean =
         ImeContextProvider.detect(currentInputEditorInfo) == AgentInputMode.PASSWORD ||
@@ -288,7 +293,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
                         }
                     }
                 } else {
-                    if (agentPanelControllerOrNull?.isVisible == true) {
+                    if (agentPanelControllerOrNull?.isVisible == true && agentPanelTypingInPanel()) {
                         val keyEvent = cachedKeyEvents.remove(it.timestamp)
                         agentPanelControllerOrNull?.onHardwareKey(
                             keyEvent?.keyCode ?: it.sym.keyCode,
@@ -431,7 +436,8 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     }
 
     private fun handleReturnKey() {
-        if (agentPanelControllerOrNull?.isVisible == true) {
+        // 面板键入路线已改道宿主时,回车按宿主语义处理(执行编辑动作/换行),不进面板输入框
+        if (agentPanelControllerOrNull?.isVisible == true && agentPanelTypingInPanel()) {
             agentPanelControllerOrNull?.insertLineBreak()
             return
         }
@@ -455,7 +461,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     }
 
     private fun handleArrowKey(keyCode: Int) {
-        if (agentPanelControllerOrNull?.isVisible == true) return
+        if (agentPanelControllerOrNull?.isVisible == true && agentPanelTypingInPanel()) return
         val type = currentInputEditorInfo.inputType and InputType.TYPE_MASK_CLASS
         val variation = currentInputEditorInfo.inputType and InputType.TYPE_MASK_VARIATION
         if (type == InputType.TYPE_NULL ||
@@ -853,7 +859,10 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         candidatesEnd: Int
     ) {
         if (agentPanelControllerOrNull?.isVisible == true) {
-            selection.consume(newSelStart, newSelEnd)
+            // consume 返回 false = 宿主报了一个我们没预测过的光标位置 = 用户点进了宿主输入框:
+            // 键入改道宿主,面板保持打开(面板输入框失焦;点面板输入框切回)
+            val consumed = selection.consume(newSelStart, newSelEnd)
+            if (!consumed) agentPanelControllerOrNull?.onHostCursorMoved()
             return
         }
         // onUpdateSelection can left behind when user types quickly enough, eg. long press backspace
@@ -1051,7 +1060,8 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
      * Also updates internal composing state of [FcitxInputMethodService].
      */
     fun finishComposing() {
-        if (agentPanelControllerOrNull?.isVisible == true) {
+        // 面板键入路线在面板时:清掉面板的预编辑即可,宿主没有组合文本
+        if (agentPanelControllerOrNull?.isVisible == true && agentPanelTypingInPanel()) {
             agentPanelControllerOrNull?.onPreedit("")
             resetComposingState()
             return
